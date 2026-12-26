@@ -10,7 +10,7 @@ from Bio import PDB
 from Bio.SeqUtils import seq1
 from pathlib import Path
 from torch_geometric.data import Batch, Data
-from torch_scatter import scatter_mean, scatter_sum, scatter_max
+from torch_geometric.utils import scatter
 from tqdm import tqdm
 from typing import List
 from biotite.sequence import ProteinSequence
@@ -298,8 +298,10 @@ def generate_pos_subgraph(
                 }
             subgraph_dict[anchor_node] = result
         except Exception as e:
-             print(f"Error processing anchor node {anchor_node}: {str(e)}")
-             continue
+            if "CUDA" in str(e):
+                raise
+            print(f"Error processing anchor node {anchor_node}: {str(e)}")
+            continue
 
     return subgraph_dict
 
@@ -411,7 +413,7 @@ def predict_structure(model, cluster_models, dataloader, datalabels, device):
             h_E = (batch.edge_s, batch.edge_v)
 
             node_emebddings = model.get_embedding(h_V, batch.edge_index, h_E)
-            graph_emebddings = scatter_mean(node_emebddings, batch.batch, dim=0).to(device)
+            graph_emebddings = scatter(node_emebddings, batch.batch, dim=0, reduce="mean").to(device)
             norm_graph_emebddings = F.normalize(graph_emebddings, p=2, dim=1)
             struc_label_dict[cluster_model_name][label_dict['name']]={}
             for name, cluster_model in cluster_model_dict.items():
@@ -434,11 +436,11 @@ def get_embeds(model, dataloader, device, pooling="mean"):
             h_E = (batch.edge_s, batch.edge_v)
             node_embeds = model.get_embedding(h_V, batch.edge_index, h_E).cpu()
             if pooling == "mean":
-                graph_embeds = scatter_mean(node_embeds, batch.batch.cpu(), dim=0)
+                graph_embeds = scatter(node_embeds, batch.batch.cpu(), dim=0, reduce="mean")
             elif pooling == "sum":
-                graph_embeds = scatter_sum(node_embeds, batch.batch.cpu(), dim=0)
+                graph_embeds = scatter(node_embeds, batch.batch.cpu(), dim=0, reduce="sum")
             elif pooling == "max":
-                graph_embeds, _ = scatter_max(node_embeds, batch.batch.cpu(), dim=0)
+                graph_embeds = scatter(node_embeds, batch.batch.cpu(), dim=0, reduce="max")
             else:
                 raise ValueError("pooling should be mean, sum or max")
             embeds.append(graph_embeds)
@@ -461,7 +463,7 @@ def process_pdb_file(
         graph = generate_graph(pdb_file, max_distance)
     except Exception as e:
         print(f"Error in processing {pdb_file}")
-        result_dict["error"] = str(e)
+        result_dict["error"] = e
         return None, result_dict, 0
 
     result_dict["aa_seq"] = graph.aa_seq
@@ -480,7 +482,7 @@ def process_pdb_file(
         for key in subgraph_dict.keys():
             subgraph_dict[key] = convert_graph(subgraph_dict[key])
     except Exception as e:
-        print(f"Error processing subgraph {e}")
+        result_dict["error"] = e
         return None, result_dict, 0
 
 
@@ -513,8 +515,10 @@ def pdb_converter(
             )
 
             if pdb_subgraphs is None:
+                if len(pdb_files) == 1:
+                    raise result_dict["error"]
                 error_proteins.append(result_dict["name"])
-                error_messages.append(result_dict["error"])
+                error_messages.append(str(result_dict["error"]))
                 continue
             dataset.append(pdb_subgraphs)
             results.append(result_dict)
@@ -591,7 +595,7 @@ class PdbQuantizer:
             edge_h_dim=edge_dim,
             num_layers=6,
         )
-        model.load_state_dict(torch.load(self.model_path))
+        model.load_state_dict(torch.load(self.model_path, map_location="cpu"))
         model = model.to(self.device)
         model = model.eval()
         self.model = model

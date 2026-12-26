@@ -1,7 +1,7 @@
 import torch
 import torch.nn as nn
 from .layer import GVP, GVPConvLayer, LayerNorm
-from torch_scatter import scatter_mean
+from torch_geometric.utils import scatter
 
 class AttentionPooling(nn.Module):
     def __init__(self, input_dim, attention_dim):
@@ -137,14 +137,14 @@ class SubgraphClassficationModel(nn.Module):
         for layer in self.layers:
             h_V_parent = layer(h_V_parent, edge_index_parent, h_E_parent)
         out_parent = self.W_out(h_V_parent)
-        out_parent = scatter_mean(out_parent, batch_parent, dim=0)
+        out_parent = scatter(out_parent, batch_parent, dim=0, reduce="mean")
         
         h_V_subgraph = self.W_v(h_V_subgraph)
         h_E_subgraph = self.W_e(h_E_subgraph)
         for layer in self.layers:
             h_V_subgraph = layer(h_V_subgraph, edge_index_subgraph, h_E_subgraph)
         out_subgraph = self.W_out(h_V_subgraph)
-        out_subgraph = scatter_mean(out_subgraph, batch_subgraph, dim=0)
+        out_subgraph = scatter(out_subgraph, batch_subgraph, dim=0, reduce="mean")
         
         labels = labels.float()
         out = torch.cat([out_parent, out_subgraph], dim=1)
@@ -159,5 +159,5 @@ class SubgraphClassficationModel(nn.Module):
         for layer in self.layers:
             h_V = layer(h_V, edge_index, h_E)
         out = self.W_out(h_V)
-        out = scatter_mean(out, batch, dim=0)
+        out = scatter(out, batch, dim=0, reduce="mean")
         return out
